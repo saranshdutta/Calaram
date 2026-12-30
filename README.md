@@ -1,36 +1,76 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Calaram
 
-## Getting Started
+A clean, **iOS-style alarm clock that runs in your browser**, built with Next.js. Set alarms with an on-screen keypad, repeat them on chosen days, snooze them, and let the app keep the screen awake so they ring on time. Alarms are stored on your device only; there is no server and no account.
 
-First, run the development server:
+> The code uses the name **Noctra** internally (`noctra-app`, `noctra-backend`).
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+## Features
+
+- **Alarms** with a time, a label, repeat days (Sunday to Saturday, or none for a one-time alarm) and an on/off switch
+- **Ringtones:** default, digital, gentle and pulse
+- **Snooze** that you can turn on or off per alarm, with a custom length in minutes
+- **Reliable timing:** the next ring time is worked out in UTC and stored with the alarm's time zone
+- **Notifications and sound** when an alarm goes off, with a full-screen ringing overlay
+- **Screen wake lock** so the device doesn't sleep while an alarm is pending
+- **Offline-friendly:** alarms are saved in the browser's IndexedDB, and the app ships a web manifest and a service worker
+- **Smooth, mobile-first UI** with animated time display, bottom sheets for the alarm list and settings, and a keypad for entering times
+- **Sleep insights screen** with a wake score and suggestions (currently shows sample numbers)
+
+## Tech stack
+
+| Area | Technology |
+|---|---|
+| Framework | Next.js 16 (App Router), React 19 |
+| Language | TypeScript |
+| Styling | Tailwind CSS 4, `clsx`, `tailwind-merge` |
+| Animation | Framer Motion |
+| State | Zustand |
+| Icons | Lucide |
+| Storage | IndexedDB |
+
+## Project structure
+
+```
+.
+├── backend/                 # pure TypeScript alarm logic, runs in the browser
+│   ├── core/                # alarmEngine, scheduler, snoozeManager,
+│   │                        # audioManager, notificationManager, wakeLockManager
+│   ├── storage/             # IndexedDB persistence
+│   └── types/               # the Alarm data model
+└── frontend/                # Next.js app
+    └── src/
+        ├── app/             # layout and page
+        ├── components/      # keypad, display, sheets, ringing overlay
+        ├── hooks/           # useAlarmEngine, useWakeLock
+        └── store/           # Zustand alarm store
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+The frontend imports the engine through the `@backend` alias, so the two folders must stay side by side.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Getting started
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+You need [Node.js](https://nodejs.org) 20 or newer.
 
-## Learn More
+```bash
+git clone https://github.com/saranshdutta/Calaram.git
+cd Calaram/frontend
+npm install
+npm run dev
+```
 
-To learn more about Next.js, take a look at the following resources:
+Open [http://localhost:3000](http://localhost:3000). Allow notifications when your browser asks, so alarms can alert you.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+| Command | Purpose |
+|---|---|
+| `npm run dev` | Start the development server |
+| `npm run build` | Create a production build |
+| `npm run start` | Serve the production build |
+| `npm run lint` | Run ESLint |
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Good to know
 
-## Deploy on Vercel
+Browsers can pause background tabs, so keep the app open (or installed as a PWA) for alarms to ring reliably.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## License
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Released under the [MIT License](LICENSE).
