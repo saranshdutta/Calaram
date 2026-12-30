@@ -1,0 +1,12 @@
+{
+  "name": "noctra-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Noctra alarm engine — pure business logic (browser-side)",
+  "dependencies": {
+    "idb": "^8.0.3"
+  },
+  "devDependencies": {
+    "typescript": "^5"
+  }
+}
