@@ -1,7 +1,10 @@
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
 import type { Alarm, SnoozeSession, AlarmTriggerEvent, RepeatDay, RingtoneId } from "@backend/types/alarm";
-import { computeNextTrigger, generateAlarmId, getCurrentTimezone } from "@backend/core/scheduler";
+import { computeNextTrigger } from "@backend/core/scheduler";
+import { createAlarm, disableAlarm, enableAlarm, patchAlarm, pickActiveAlarm, type AlarmPatch } from "@backend/core/alarmModel";
+import { parseDigitsToTime } from "@backend/core/timeInput";
+import { wakeHistory } from "@backend/core/wakeHistory";
 import { dbGetAllAlarms, dbSaveAlarm, dbDeleteAlarm } from "@backend/storage/indexedDB";
 import { alarmEngine } from "@backend/core/alarmEngine";
 import { audioManager } from "@backend/core/audioManager";
@@ -26,9 +29,11 @@ export interface AlarmStoreState {
   notificationPermission: NotificationPermission;
 
   initialize: () => Promise<void>;
-  addAlarm: (hour24: number, minute: number, isPM: boolean, label?: string, repeatDays?: RepeatDay[], ringtoneId?: RingtoneId) => Promise<void>;
+  addAlarm: (hour24: number, minute: number, label?: string, repeatDays?: RepeatDay[], ringtoneId?: RingtoneId) => Promise<void>;
   removeAlarm: (id: string) => Promise<void>;
   toggleAlarm: (id: string) => Promise<void>;
+  /** Change settings of one alarm (time, repeat days, sound, snooze) and save it. */
+  updateAlarm: (id: string, patch: AlarmPatch) => Promise<void>;
   stopRinging: () => Promise<void>;
   snoozeRinging: () => Promise<void>;
   handleDigit: (digit: string) => void;
@@ -82,6 +87,7 @@ export const useAlarmStore = create<AlarmStoreState>()(
       alarmEngine.onTick((now) => set({ currentTime: now }));
 
       alarmEngine.onTrigger((event: AlarmTriggerEvent) => {
+        wakeHistory.recordRing(event.alarm, event.triggeredAt).catch(console.error);
         set((state) => ({
           ringingAlarm: event.alarm,
           alarms: state.alarms.map(a => a.id === event.alarm.id ? event.alarm : a),
@@ -94,24 +100,8 @@ export const useAlarmStore = create<AlarmStoreState>()(
       set({ alarms: refreshed, isInitialized: true, notificationPermission: permission, currentTime: now });
     },
 
-    addAlarm: async (hour24, minute, _isPM, label = "Alarm", repeatDays = [], ringtoneId = "default") => {
-      const now = Date.now();
-      const alarm: Alarm = {
-        id: generateAlarmId(),
-        hour: hour24,
-        minute,
-        label,
-        repeatDays,
-        enabled: true,
-        ringtoneId,
-        snoozeEnabled: true,
-        snoozeDurationMinutes: 9,
-        createdAt: now,
-        updatedAt: now,
-        lastTriggeredAt: null,
-        nextTriggerTime: computeNextTrigger({ hour: hour24, minute, repeatDays } as Alarm),
-        timezone: getCurrentTimezone(),
-      };
+    addAlarm: async (hour24, minute, label, repeatDays, ringtoneId) => {
+      const alarm = createAlarm({ hour: hour24, minute, label, repeatDays, ringtoneId });
       await dbSaveAlarm(alarm);
       const alarms = [...get().alarms, alarm];
       alarmEngine.setAlarms(alarms);
@@ -135,12 +125,17 @@ export const useAlarmStore = create<AlarmStoreState>()(
     toggleAlarm: async (id) => {
       const alarm = get().alarms.find(a => a.id === id);
       if (!alarm) return;
-      const updated: Alarm = {
-        ...alarm,
-        enabled: !alarm.enabled,
-        nextTriggerTime: !alarm.enabled ? computeNextTrigger(alarm) : null,
-        updatedAt: Date.now(),
-      };
+      const updated = alarm.enabled ? disableAlarm(alarm) : enableAlarm(alarm);
+      await dbSaveAlarm(updated);
+      const alarms = get().alarms.map(a => a.id === id ? updated : a);
+      alarmEngine.setAlarms(alarms);
+      set({ alarms });
+    },
+
+    updateAlarm: async (id, patch) => {
+      const alarm = get().alarms.find(a => a.id === id);
+      if (!alarm) return;
+      const updated = patchAlarm(alarm, patch);
       await dbSaveAlarm(updated);
       const alarms = get().alarms.map(a => a.id === id ? updated : a);
       alarmEngine.setAlarms(alarms);
@@ -154,9 +149,10 @@ export const useAlarmStore = create<AlarmStoreState>()(
       notificationManager.dismiss(ringingAlarm.id);
       wakeLockManager.release();
       await snoozeManager.clearSnooze(ringingAlarm.id);
+      await wakeHistory.recordStop(ringingAlarm.id, Date.now());
 
       if (ringingAlarm.repeatDays.length === 0) {
-        const updated: Alarm = { ...ringingAlarm, enabled: false, updatedAt: Date.now() };
+        const updated = disableAlarm(ringingAlarm);
         await dbSaveAlarm(updated);
         const alarms = get().alarms.map(a => a.id === ringingAlarm.id ? updated : a);
         alarmEngine.setAlarms(alarms);
@@ -173,18 +169,22 @@ export const useAlarmStore = create<AlarmStoreState>()(
       notificationManager.dismiss(ringingAlarm.id);
       const session = await snoozeManager.snooze(ringingAlarm);
       if (!session) { await get().stopRinging(); return; }
+      await wakeHistory.recordSnooze(ringingAlarm.id);
       set({ ringingAlarm: null, snoozeSession: session });
     },
 
     handleDigit: (digit) => {
       const { editingMode, inputDigits, currentTime } = get();
+      if (digit === ".") {
+        // The "." key is the sound picker: it is not used for typing times.
+        if (!editingMode) set({ activeSheet: "sound" });
+        return;
+      }
       if (!editingMode) {
-        if (digit === ".") return; // ignore . if not editing
         const firstDigit = parseInt(digit) > 1 ? "0" + digit : digit;
         set({ editingMode: true, inputDigits: firstDigit, isPM: currentTime.getHours() >= 12 });
         return;
       }
-      if (digit === ".") return; // . is a dummy button in this UI
       if (inputDigits.length < 4) {
         set({ inputDigits: inputDigits + digit });
       } else {
@@ -219,11 +219,9 @@ export const useAlarmStore = create<AlarmStoreState>()(
           }
           break;
         case "-": {
-          // Disable/pause the next upcoming alarm or the most recently added
-          const active = state.alarms.filter(a => a.enabled);
-          if (active.length > 0) {
-            get().toggleAlarm(active[active.length - 1].id);
-          }
+          // Switch off the alarm shown on the display (the most recent one that is on).
+          const active = pickActiveAlarm(state.alarms);
+          if (active?.enabled) get().toggleAlarm(active.id);
           break;
         }
         case "+":
@@ -237,7 +235,7 @@ export const useAlarmStore = create<AlarmStoreState>()(
           }
           const parsed = parseDigitsToTime(state.inputDigits, state.isPM);
           if (parsed) {
-            get().addAlarm(parsed.hour24, parsed.minute, state.isPM);
+            get().addAlarm(parsed.hour24, parsed.minute);
           } else {
             set({ invalidInputTrigger: state.invalidInputTrigger + 1 });
           }
@@ -255,24 +253,3 @@ export const useAlarmStore = create<AlarmStoreState>()(
     },
   }))
 );
-
-// ─── Helper ───────────────────────────────────────────────────────────────────
-
-function parseDigitsToTime(digits: string, isPM: boolean): { hour24: number; minute: number } | null {
-  if (!digits) return null;
-  let hrs = 0, mins = 0;
-
-  if (digits.length <= 2)      { hrs = parseInt(digits, 10); mins = 0; }
-  else if (digits.length === 3) { hrs = parseInt(digits.slice(0, 1), 10); mins = parseInt(digits.slice(1, 3), 10); }
-  else                          { hrs = parseInt(digits.slice(0, 2), 10); mins = parseInt(digits.slice(2, 4), 10); }
-
-  if (hrs > 12) hrs = 12;
-  if (hrs === 0) hrs = 12;
-  if (mins > 59) mins = 59;
-
-  let hour24 = hrs;
-  if (isPM && hrs < 12) hour24 += 12;
-  if (!isPM && hrs === 12) hour24 = 0;
-
-  return { hour24, minute: mins };
-}

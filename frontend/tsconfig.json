@@ -29,6 +29,9 @@
       ],
       "@backend/*": [
         "../backend/*"
+      ],
+      "idb": [
+        "./node_modules/idb"
       ]
     }
   },

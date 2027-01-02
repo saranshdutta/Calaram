@@ -1,9 +1,12 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect } from "react";
 import { motion, AnimatePresence, useAnimationControls } from "framer-motion";
 import { useAlarmStore } from "@/store/alarmStore";
 import { cn } from "./IOSButton";
+import { useIsClient } from "@/hooks/useIsClient";
+import { formatInputDigits } from "@backend/core/timeInput";
+import { pickActiveAlarm } from "@backend/core/alarmModel";
 
 export const AnimatedDisplay: React.FC = () => {
   const currentTime = useAlarmStore(s => s.currentTime);
@@ -15,6 +18,7 @@ export const AnimatedDisplay: React.FC = () => {
   const invalidInputTrigger = useAlarmStore(s => s.invalidInputTrigger);
 
   const controls = useAnimationControls();
+  const isClient = useIsClient();
 
   // Shake animation on invalid input
   useEffect(() => {
@@ -26,42 +30,26 @@ export const AnimatedDisplay: React.FC = () => {
     }
   }, [invalidInputTrigger, controls]);
 
-  // Format display string from digits
-  const formattedInput = (() => {
-    const d = inputDigits;
-    if (!d) return "0";
-    if (d.length <= 2) return d;
-    if (d.length === 3) return `${d.slice(0, 1)}:${d.slice(1)}`;
-    return `${d.slice(0, 2)}:${d.slice(2)}`;
-  })();
+  const formattedInput = formatInputDigits(inputDigits);
 
-  const clockDisplay = currentTime.toLocaleTimeString([], {
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-  });
-  const clockNum = clockDisplay.replace(/\s?(AM|PM)/, "");
-  const clockPeriod = currentTime.getHours() >= 12 ? "PM" : "AM";
+  // The server does not know the visitor's time or time zone, so the clock is
+  // only drawn once the page is running in the browser (avoids a hydration mismatch).
+  const hours = currentTime.getHours();
+  const clockNum = isClient
+    ? `${hours % 12 === 0 ? 12 : hours % 12}:${currentTime.getMinutes().toString().padStart(2, "0")}`
+    : "-:--";
+  const clockPeriod = isClient ? (hours >= 12 ? "PM" : "AM") : "";
 
-  // Next active alarm
-  const activeAlarms = alarms.filter(a => a.enabled);
-  const nextAlarm = activeAlarms.length > 0 ? activeAlarms[activeAlarms.length - 1] : null;
+  // The alarm the display is about (same one the sheets and the "-" key use)
+  const activeAlarm = pickActiveAlarm(alarms);
+  const nextAlarm = activeAlarm?.enabled ? activeAlarm : null;
 
-  // Snooze countdown
-  const [snoozeCountdown, setSnoozeCountdown] = useState<string | null>(null);
-  useEffect(() => {
-    if (!snoozeSession) { setSnoozeCountdown(null); return; }
-    const update = () => {
-      const diff = snoozeSession.triggersAt - Date.now();
-      if (diff <= 0) { setSnoozeCountdown(null); return; }
-      const mins = Math.floor(diff / 60000);
-      const secs = Math.floor((diff % 60000) / 1000);
-      setSnoozeCountdown(`Snooze: ${mins}:${secs.toString().padStart(2, "0")}`);
-    };
-    update();
-    const t = setInterval(update, 1000);
-    return () => clearInterval(t);
-  }, [snoozeSession]);
+  // Snooze countdown, driven by the clock that ticks every second
+  const snoozeLeftMs = snoozeSession ? snoozeSession.triggersAt - currentTime.getTime() : 0;
+  const snoozeCountdown =
+    snoozeSession && snoozeLeftMs > 0
+      ? `Snooze: ${Math.floor(snoozeLeftMs / 60000)}:${Math.floor((snoozeLeftMs % 60000) / 1000).toString().padStart(2, "0")}`
+      : null;
 
   // Dynamic font size
   const displayStr = editingMode ? formattedInput : clockNum;
