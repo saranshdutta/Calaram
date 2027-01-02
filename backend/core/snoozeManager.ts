@@ -6,6 +6,12 @@ const MAX_SNOOZE_CYCLES = 5;
 
 class SnoozeManager {
   private activeSessions = new Map<string, SnoozeSession>();
+  // Sessions that already rang, so each snooze rings exactly once.
+  private fired = new Set<string>();
+
+  private key(s: SnoozeSession): string {
+    return `${s.alarmId}:${s.triggersAt}`;
+  }
 
   async init(): Promise<void> {
     const sessions = await dbGetAllSnoozeSessions();
@@ -33,6 +39,8 @@ class SnoozeManager {
   }
 
   async clearSnooze(alarmId: string): Promise<void> {
+    const session = this.activeSessions.get(alarmId);
+    if (session) this.fired.delete(this.key(session));
     this.activeSessions.delete(alarmId);
     await dbDeleteSnooze(alarmId);
   }
@@ -45,12 +53,19 @@ class SnoozeManager {
     return Array.from(this.activeSessions.values());
   }
 
+  /**
+   * Snoozes that are over. Each one is returned once: a snooze is never early,
+   * and if the check runs late (computer asleep) it still rings.
+   */
   checkFiringSnoozeSessions(now: Date): SnoozeSession[] {
     const firing: SnoozeSession[] = [];
     const nowMs = now.getTime();
     for (const session of this.activeSessions.values()) {
-      const diff = session.triggersAt - nowMs;
-      if (diff <= 30_000 && diff >= -30_000) firing.push(session);
+      if (session.triggersAt > nowMs) continue;
+      const k = this.key(session);
+      if (this.fired.has(k)) continue;
+      this.fired.add(k);
+      firing.push(session);
     }
     return firing;
   }

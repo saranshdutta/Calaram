@@ -3,7 +3,8 @@
  * and graceful degradation when autoplay is blocked.
  */
 
-export type RingtoneId = "default" | "digital" | "gentle" | "pulse";
+import type { RingtoneId } from "../types/alarm";
+export type { RingtoneId };
 
 // Synthesized tones using Web Audio API (no external files needed)
 const TONE_CONFIGS: Record<RingtoneId, { frequency: number; type: OscillatorType; pattern: number[] }> = {
@@ -21,6 +22,7 @@ class AudioManager {
   private loopTimer: ReturnType<typeof setTimeout> | null = null;
   private currentRingtone: RingtoneId = "default";
   private unlocked = false;
+  private previewTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** Must be called on a user gesture to unlock AudioContext */
   async unlock(): Promise<void> {
@@ -113,7 +115,25 @@ class AudioManager {
     this.oscillators = [];
   }
 
+  /**
+   * Play a ringtone for a moment so it can be judged before choosing it.
+   * Does nothing while a real alarm is ringing.
+   */
+  preview(ringtoneId: RingtoneId, ms = 1600): void {
+    if (this.isPlaying && !this.previewTimer) return;
+    if (this.previewTimer) clearTimeout(this.previewTimer);
+    this.play(ringtoneId);
+    this.previewTimer = setTimeout(() => {
+      this.previewTimer = null;
+      this.stop();
+    }, ms);
+  }
+
   stop(): void {
+    if (this.previewTimer) {
+      clearTimeout(this.previewTimer);
+      this.previewTimer = null;
+    }
     this.isPlaying = false;
     if (this.loopTimer) {
       clearTimeout(this.loopTimer);

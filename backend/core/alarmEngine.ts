@@ -11,8 +11,11 @@ type TriggerCallback = (event: AlarmTriggerEvent) => void;
 
 const TICK_INTERVAL_MS = 1000;
 const SLEEP_DETECT_THRESHOLD_MS = 5000;
+// An alarm missed while the computer slept still rings if it is at most this
+// late. Older than that, ringing would only be confusing, so it is skipped.
+const MISSED_ALARM_WINDOW_MS = 60 * 60 * 1000;
 
-class AlarmEngine {
+export class AlarmEngine {
   private alarms: Alarm[] = [];
   private tickInterval: ReturnType<typeof setInterval> | null = null;
   private lastTickTime: number = Date.now();
@@ -81,14 +84,9 @@ class AlarmEngine {
       if (shouldFire(alarm, now)) this._triggerAlarm(alarm, now);
     }
 
-    const firingSnoozeSessions = snoozeManager.checkFiringSnoozeSessions(now);
-    for (const session of firingSnoozeSessions) {
-      if (this.firedThisMinute.has(`snooze-${session.alarmId}`)) continue;
+    for (const session of snoozeManager.checkFiringSnoozeSessions(now)) {
       const alarm = this.alarms.find(a => a.id === session.alarmId);
-      if (alarm) {
-        this.firedThisMinute.add(`snooze-${session.alarmId}`);
-        this._triggerAlarm(alarm, now);
-      }
+      if (alarm) this._triggerAlarm(alarm, now);
     }
   }
 
@@ -114,18 +112,34 @@ class AlarmEngine {
       ),
       updatedAt: now.getTime(),
     };
+    // Keep the engine's own copy current. Without this a repeating alarm would
+    // keep its old "next time" and never ring again until the page reloaded.
+    this.alarms = this.alarms.map(a => (a.id === alarm.id ? updatedAlarm : a));
     dbSaveAlarm(updatedAlarm).catch(console.error);
     this.triggerCallbacks.forEach(cb => cb({ alarm: updatedAlarm, triggeredAt: now.getTime() }));
   }
 
   private _handleWakeFromSleep(now: Date): void {
-    for (const alarm of this.alarms) {
+    const nowMs = now.getTime();
+    for (const alarm of [...this.alarms]) {
       if (!alarm.enabled || !alarm.nextTriggerTime) continue;
-      const missed = alarm.nextTriggerTime < now.getTime() &&
-        (alarm.lastTriggeredAt === null || alarm.nextTriggerTime > alarm.lastTriggeredAt);
-      if (missed && !alreadyFiredThisMinute(alarm, now)) {
+      const due = alarm.nextTriggerTime < nowMs;
+      const notYetRung = alarm.lastTriggeredAt === null || alarm.nextTriggerTime > alarm.lastTriggeredAt;
+      if (!due || !notYetRung || alreadyFiredThisMinute(alarm, now)) continue;
+
+      if (nowMs - alarm.nextTriggerTime <= MISSED_ALARM_WINDOW_MS) {
         console.info(`[AlarmEngine] Missed alarm recovery: ${alarm.label}`);
         this._triggerAlarm(alarm, now);
+      } else {
+        // Too old to ring. Mark it handled and work out its next real time.
+        const skipped: Alarm = {
+          ...alarm,
+          lastTriggeredAt: alarm.nextTriggerTime,
+          nextTriggerTime: computeNextTrigger({ ...alarm, lastTriggeredAt: alarm.nextTriggerTime }, now),
+          updatedAt: nowMs,
+        };
+        this.alarms = this.alarms.map(a => (a.id === alarm.id ? skipped : a));
+        dbSaveAlarm(skipped).catch(console.error);
       }
     }
   }

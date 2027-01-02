@@ -1,10 +1,11 @@
 import { openDB, type IDBPDatabase } from "idb";
-import type { Alarm, SnoozeSession } from "../types/alarm";
+import type { Alarm, SnoozeSession, WakeEvent } from "../types/alarm";
 
 const DB_NAME = "noctra-db";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const ALARM_STORE = "alarms";
 const SNOOZE_STORE = "snoozeSessions";
+const WAKE_STORE = "wakeEvents";
 
 let dbPromise: Promise<IDBPDatabase> | null = null;
 
@@ -19,6 +20,11 @@ function getDB(): Promise<IDBPDatabase> {
         }
         if (!db.objectStoreNames.contains(SNOOZE_STORE)) {
           db.createObjectStore(SNOOZE_STORE, { keyPath: "alarmId" });
+        }
+        // added in version 2: the history behind the sleep insights
+        if (!db.objectStoreNames.contains(WAKE_STORE)) {
+          const store = db.createObjectStore(WAKE_STORE, { keyPath: "id" });
+          store.createIndex("firedAt", "firedAt");
         }
       },
       blocked() { console.warn("[Noctra IDB] blocked — close other tabs"); },
@@ -86,6 +92,24 @@ export async function dbGetAllSnoozeSessions(): Promise<SnoozeSession[]> {
   try {
     const db = await getDB();
     return await db.getAll(SNOOZE_STORE);
+  } catch { return []; }
+}
+
+// ─── Wake history ────────────────────────────────────────────────────────────
+
+export async function dbSaveWakeEvent(event: WakeEvent): Promise<void> {
+  try {
+    const db = await getDB();
+    await db.put(WAKE_STORE, event);
+  } catch (e) { console.error("[IDB] wake event save failed", e); }
+}
+
+/** Wake events that started at or after `sinceMs`, oldest first. */
+export async function dbGetWakeEvents(sinceMs = 0): Promise<WakeEvent[]> {
+  try {
+    const db = await getDB();
+    const all: WakeEvent[] = await db.getAllFromIndex(WAKE_STORE, "firedAt", IDBKeyRange.lowerBound(sinceMs));
+    return all;
   } catch { return []; }
 }
 

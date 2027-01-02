@@ -30,3 +30,15 @@ export type AlarmTriggerEvent = {
   alarm: Alarm;
   triggeredAt: number;
 };
+
+/** One ring sequence: from the first ring until the user stops the alarm. */
+export interface WakeEvent {
+  id: string;
+  alarmId: string;
+  label: string;
+  scheduledHour: number;
+  scheduledMinute: number;
+  firedAt: number;            // Unix ms: when the alarm first rang
+  resolvedAt: number | null;  // Unix ms: when the user stopped it (null = still ringing or the page closed)
+  snoozeCount: number;        // snoozes pressed before stopping
+}
